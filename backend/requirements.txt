@@ -1,0 +1,20 @@
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+langchain>=1,<2
+# Provides PyMuPDFLoader and TextLoader. The community package is being sunset.
+langchain-community>=0.4,<0.5
+langchain-groq>=1,<2
+langchain-huggingface>=1,<2
+langchain-chroma>=1,<2
+langchain-text-splitters>=1,<2
+chromadb>=1,<2
+sentence-transformers>=5,<7
+PyMuPDF>=1.25,<2
+python-dotenv>=1,<2
+pydantic-settings>=2.7,<3
+pytest>=8,<10
+httpx>=0.28,<1
+pypdf>=6,<9
+# Tested Windows wheel for Sentence Transformers (1.10.0 blocked locally).
+scikit-learn==1.7.2
+bm25s==0.3.17
