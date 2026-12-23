@@ -3,7 +3,7 @@
 A personal knowledge assistant that answers questions from reviewed documents,
 cites the supporting passages and declines unsupported or private requests.
 The command-line client supports single questions and interactive sessions.
-Each turn is independent. FastAPI currently serves only GET / and GET /health.
+Each turn is independent. FastAPI exposes the same RAG pipeline through POST /chat.
 
 ## Architecture
 
@@ -22,18 +22,17 @@ Each turn is independent. FastAPI currently serves only GET / and GET /health.
 | 3 | Embeddings and persistence | Complete |
 | 4 | Retrieval and evaluation | Complete |
 | 5 | Grounded generation | Implemented, live personal evaluation pending |
-| 6 | FastAPI chat | Partial, chat and readiness routes pending |
-| 7 | React and Tailwind | Planned |
+| 6 | FastAPI chat | Implemented |
+| 7 | React and Tailwind | Local chat interface implemented |
 | 8 | History and streaming | Planned |
 | 9 | Evaluation, security and optimization | Planned |
 | 10 | Deployment | Planned |
 
 ## Known limitations
 
-Windows Application Control blocked the cygrpc native module on the development
-machine. This prevents ChromaDB startup and collection of test_indexing.py and
-test_retrieval.py. The other six modules passed 80 offline tests. Use a policy-approved
-runtime for retrieval. No private documents, model weights, index or evaluation
+Windows Smart App Control blocked the cygrpc native module from grpcio 1.86.1 on
+the development machine. An official grpcio 1.86.0 wheel was verified in the
+native Windows virtual environment. No private documents, model weights, index or evaluation
 datasets are distributed. Measurements below describe earlier local experiments.
 Privacy and citation checks are heuristic. Review every source before enabling live generation.
 
@@ -49,7 +48,7 @@ PersonaRAG/
     requirements.txt      Python dependency ranges
     app/
       __init__.py         Marks app as a Python package
-      main.py             FastAPI application and both routes
+      main.py             FastAPI application, chat, health and readiness
       config.py           Pydantic Settings and backend-relative paths
       api/                Future route modules
       core/               Future shared application logic
@@ -62,7 +61,7 @@ PersonaRAG/
       test_groq_check.py  Offline error handling tests
     knowledge_base/       Private source documents (ignored)
     vector_db/            Local Chroma data (ignored)
-  frontend/               Reserved for React and Tailwind CSS
+  frontend/               React chat interface, Tailwind styling and browser tests
 ```
 
 Each __init__.py marks a Python package. Empty .gitkeep files let Git track
@@ -96,6 +95,62 @@ Using the environment's Python directly avoids PowerShell activation restriction
 Run the remaining commands from backend.
 
 ## Configuration
+
+### Run the React frontend on Windows
+
+Use Node.js 22.12 or newer. In the ignored `backend/.env`, set
+`CORS_ALLOWED_ORIGINS=["http://127.0.0.1:5173"]`. Save any other origins you
+still need in the same JSON array. Start or restart FastAPI with the Windows
+command below so it reads the setting.
+
+In a second PowerShell terminal, starting at the project root, run
+
+```powershell
+Set-Location frontend
+npm.cmd ci
+npm.cmd run dev
+```
+
+Open [PersonaRAG chat](http://127.0.0.1:5173). Select an example or type a
+question, then send it to see the reply and citations. By default the app calls
+the local FastAPI server at port 8000. To change the address, copy
+`frontend/.env.example` to `frontend/.env`, set `VITE_API_BASE_URL` and
+restart Vite. Frontend environment variables are public to the browser.
+
+Run `npm.cmd run build` for the TypeScript and production build checks.
+Run `npm.cmd test` with Microsoft Edge installed to check desktop and mobile
+chat interactions against mocked responses. Reloading the page clears the chat.
+
+### Run the chat API on Windows
+
+From the project root in PowerShell, use the existing Python 3.13 environment.
+Chat startup requires a configured Groq key, a compatible existing Chroma index
+and cached local models. The server loads the RAG service once per process.
+
+```powershell
+Set-Location backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open [Swagger UI](http://127.0.0.1:8000/docs). Expand **POST /chat**, select
+**Try it out**, enter a request and select **Execute**.
+
+```json
+{"question":"What language does the sample project use?"}
+```
+
+Live chat can send a screened question and reviewed passages to Groq. Use
+synthetic or approved evidence for a live smoke test. The API reuses the existing
+answer, status, citations, unsupported parts and warnings schema. Abstentions
+and privacy refusals return HTTP 200. Invalid requests return 422, failed RAG
+operations return 502, unavailable startup returns 503 and unexpected failures
+return 500. GET /health checks liveness. GET /ready checks successful local
+initialization without calling Groq. Readiness does not verify provider access.
+
+Cross-origin browser requests are disabled by default. For a local React client,
+set `CORS_ALLOWED_ORIGINS=["http://127.0.0.1:5173"]` in the ignored backend .env.
+Keep the server bound to localhost for local development. CORS controls browser
+access and the API currently has no authentication.
 
 - GROQ_API_KEY is needed for the manual check and live generation. Create a [Groq key](https://console.groq.com/keys)
   and paste it after the equals sign in .env. Never put it in .env.example or Git.

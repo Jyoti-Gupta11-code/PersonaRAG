@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Literal
 from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -36,6 +37,7 @@ class Settings(BaseSettings):
     retrieval_top_k: int = Field(5, gt=0)
     retrieval_fetch_k: int = Field(15, gt=0, le=1000)
     max_query_chars: int = Field(512, gt=0)
+    cors_allowed_origins: tuple[str, ...] = ()
     mmr_lambda_mult: float = Field(0.5, ge=0, le=1)
     bm25_k1: float = Field(1.5, gt=0, allow_inf_nan=False)
     bm25_b: float = Field(0.75, ge=0, le=1)
@@ -57,6 +59,19 @@ class Settings(BaseSettings):
         if self.dense_retrieval_weight + self.sparse_retrieval_weight == 0:
             raise ValueError("At least one positive fusion weight required")
         return self
+
+    @field_validator("cors_allowed_origins")
+    @classmethod
+    def validate_origins(cls, origins: tuple[str, ...]) -> tuple[str, ...]:
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or "*" in origin or parsed.username is not None
+                    or origin != f"{parsed.scheme}://{parsed.netloc}"):
+                raise ValueError("CORS origins must be explicit HTTP(S) origins")
+            # Accessing port also validates its value.
+            _ = parsed.port
+        return origins
 
     @field_validator("chroma_collection_name")
     @classmethod
