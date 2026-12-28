@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { ArrowDownLeft, ArrowRight, ArrowUp, BookOpen, Braces, FileText, Layers, RotateCcw, Sparkles } from 'lucide-react'
-import { ask } from './api'
+import { ask, isAnswer } from './api'
 import type { Answer } from './api'
 
 const examples = [
@@ -21,6 +21,27 @@ interface Turn {
   question: string
   answer?: Answer
   error?: string
+}
+
+const HISTORY_KEY = 'personarag.chat.v1'
+const INTERRUPTED = 'The request was interrupted. You can retry it.'
+const CREDENTIAL = /\b(?:gsk_|sk-|gh[pousr]_|github_pat_|AKIA)[\w-]+|\bBearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:password|api[ _-]?key|token)\s*[:=]\s*\S+/i
+
+function restoreTurns(): Turn[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]')
+    if (!Array.isArray(saved)) return []
+    return saved.filter((turn): turn is Turn =>
+      turn && Number.isSafeInteger(turn.id) && typeof turn.question === 'string',
+    ).map(turn => ({
+      id: turn.id,
+      question: turn.question,
+      answer: isAnswer(turn.answer) ? turn.answer : undefined,
+      error: isAnswer(turn.answer) ? undefined : typeof turn.error === 'string' ? turn.error : INTERRUPTED,
+    }))
+  } catch {
+    return []
+  }
 }
 
 function Reply({ answer }: { answer: Answer }) {
@@ -51,13 +72,26 @@ function Reply({ answer }: { answer: Answer }) {
 
 export default function App() {
   const [draft, setDraft] = useState('')
-  const [turns, setTurns] = useState<Turn[]>([])
+  const [turns, setTurns] = useState<Turn[]>(restoreTurns)
   const [pending, setPending] = useState(false)
-  const active = useRef(false)
-  const nextId = useRef(0)
+  const [working, setWorking] = useState(false)
+  const [storageAvailable, setStorageAvailable] = useState(true)
+  const active = useRef<AbortController | null>(null)
+  const nextId = useRef(turns.reduce((max, turn) => Math.max(max, turn.id), 0))
   const input = useRef<HTMLTextAreaElement>(null)
   const latest = useRef<HTMLDivElement>(null)
   const focusAfterReply = useRef(false)
+
+  useEffect(() => {
+    try {
+      const saved = turns.filter(turn => !CREDENTIAL.test(turn.question) &&
+        turn.answer?.status !== 'privacy_restricted')
+      if (saved.length) localStorage.setItem(HISTORY_KEY, JSON.stringify(saved))
+      else localStorage.removeItem(HISTORY_KEY)
+    } catch {
+      setStorageAvailable(false)
+    }
+  }, [turns])
 
   useEffect(() => {
     latest.current?.scrollIntoView({ block: 'end' })
@@ -70,23 +104,36 @@ export default function App() {
   async function send(question: string, retryId?: number) {
     const trimmed = question.trim()
     if (!trimmed || active.current) return
-    active.current = true
+    const controller = new AbortController()
+    active.current = controller
+    setWorking(false)
     setPending(true)
     if (retryId === undefined) setDraft('')
     const id = retryId ?? ++nextId.current
+    const history = turns.filter(item => item.id < id && !CREDENTIAL.test(item.question) && item.answer &&
+      (item.answer.status === 'answered' || item.answer.status === 'partially_answered') &&
+      item.question.length <= 2048).slice(-4).map(item => item.question)
     const turn = { id, question: trimmed }
     setTurns(items => retryId === undefined ? [...items, turn] : items.map(item => item.id === id ? turn : item))
     try {
-      const answer = await ask(trimmed)
+      const answer = await ask(trimmed, history, controller.signal, () => setWorking(true))
+      controller.signal.throwIfAborted()
       setTurns(items => items.map(item => item.id === id ? { ...item, answer } : item))
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Something went wrong. Try again.'
+      const message = controller.signal.aborted ? 'Request cancelled. You can retry it.' :
+        error instanceof Error ? error.message : 'Something went wrong. Try again.'
       setTurns(items => items.map(item => item.id === id ? { ...item, error: message } : item))
     } finally {
-      active.current = false
+      active.current = null
       focusAfterReply.current = true
       setPending(false)
     }
+  }
+
+  function resetChat() {
+    setTurns([])
+    setDraft('')
+    input.current?.focus()
   }
 
   function submit(event: FormEvent) {
@@ -105,11 +152,12 @@ export default function App() {
     <header className="top-bar">
       <div className="top-content">
         <div className="brand"><span className="brand-mark"><Layers size={19} aria-hidden="true" /></span>PersonaRAG</div>
-        {turns.length > 0 && <button className="new-chat" disabled={pending} onClick={() => {
-          setTurns([])
-          setDraft('')
-          input.current?.focus()
-        }}><RotateCcw size={15} aria-hidden="true" /> New chat</button>}
+        {turns.length > 0 && <div className="flex flex-wrap justify-end gap-2">
+          <button className="new-chat" disabled={pending} onClick={resetChat}>New chat</button>
+          <button className="new-chat" disabled={pending} onClick={() => {
+            if (window.confirm('Delete the saved conversation from this device?')) resetChat()
+          }}>Clear history</button>
+        </div>}
       </div>
     </header>
 
@@ -139,7 +187,10 @@ export default function App() {
                 <button className="retry" disabled={pending} onClick={() => void send(turn.question, turn.id)}>
                   <RotateCcw size={14} aria-hidden="true" /> Retry
                 </button>
-              </> : <p role="status" className="loading">Looking for relevant sources<span aria-hidden="true">…</span></p>}
+              </> : <div>
+                <p role="status" className="loading">{working ? 'Looking for relevant sources and verifying the reply' : 'Connecting'}…</p>
+                <button className="retry" onClick={() => active.current?.abort()}>Cancel</button>
+              </div>}
             </div>
           </div>
         </article>)}
@@ -154,7 +205,7 @@ export default function App() {
           value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onInputKey} />
         <button type="submit" disabled={pending || !draft.trim()}><span>Send</span><ArrowUp size={17} aria-hidden="true" /></button>
       </form>
-      <p className="composer-note"><span>Enter to send <span className="keyboard-note">· Shift + Enter for a new line</span></span><span><ArrowRight size={12} aria-hidden="true" /> Check citations for context</span></p>
+      <p className="composer-note"><span>Enter to send <span className="keyboard-note">· Shift + Enter for a new line</span></span><span><ArrowRight size={12} aria-hidden="true" /> {storageAvailable ? 'Chat saved on this device' : 'Chat history could not be saved'}</span></p>
     </footer>
   </div>
 }

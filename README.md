@@ -24,7 +24,7 @@ Each turn is independent. FastAPI exposes the same RAG pipeline through POST /ch
 | 5 | Grounded generation | Implemented, live personal evaluation pending |
 | 6 | FastAPI chat | Implemented |
 | 7 | React and Tailwind | Local chat interface implemented |
-| 8 | History and streaming | Planned |
+| 8 | History and streaming | Local history, follow-ups and progress streaming |
 | 9 | Evaluation, security and optimization | Planned |
 | 10 | Deployment | Planned |
 
@@ -119,7 +119,31 @@ restart Vite. Frontend environment variables are public to the browser.
 
 Run `npm.cmd run build` for the TypeScript and production build checks.
 Run `npm.cmd test` with Microsoft Edge installed to check desktop and mobile
-chat interactions against mocked responses. Reloading the page clears the chat.
+chat interactions against mocked responses.
+
+### Conversation history and follow-ups
+
+Start FastAPI and the React frontend using the two PowerShell commands below
+and above, respectively. Restart both services after upgrading from Phase 7.
+The chat page saves one conversation in browser storage on the current device.
+Reloading restores the conversation and its citations. Interrupted requests are
+retryable. **New chat** starts over and **Clear history** removes the saved
+conversation after confirmation. Avoid entering sensitive information on a
+shared device. Recognizable credentials and privacy-refused turns are excluded
+from saved history.
+
+For example, ask “What is Sample Atlas?” and then “Which technologies did that
+project use?” The UI sends up to four recent answered questions. The backend
+uses a clearly named topic to resolve references and retrieves fresh evidence.
+If it cannot identify one topic, it asks for clarification.
+
+The legacy `POST /chat` request with just a question still works.
+`POST /chat/stream` accepts the same JSON body with an optional `history` array
+of prior user questions. It emits a server-sent `progress` event, then a single
+validated `answer` event or a sanitized `error` event. Progress streams
+before the complete answer and citations arrive. Cancel closes the browser
+request and prevents a completed reply from being saved. Work already
+running in a synchronous provider call can continue until it returns.
 
 ### Run the chat API on Windows
 

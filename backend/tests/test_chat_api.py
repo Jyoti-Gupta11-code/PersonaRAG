@@ -112,3 +112,58 @@ def test_swagger_examples(chat_api):
     operation = client.get("/openapi.json").json()["paths"]["/chat"]["post"]
     for code in ("200", "422", "502", "503", "500"):
         assert "example" in operation["responses"][code]["content"]["application/json"]
+
+
+def test_follow_up_retrieves_using_named_topic(chat_api):
+    client, service = chat_api
+    service.ask.return_value = Response(
+        answer="The sample uses Python.", status="answered",
+        citations=[Source(citation_id="S1", file_name="sample.md", chunk_id="0" * 64)],
+    )
+    result = client.post("/chat", json={
+        "question": "Which tools did that project use?",
+        "history": ["What is Sample Atlas?"],
+    })
+    assert result.status_code == 200
+    assert result.json()["citations"][0]["citation_id"] == "S1"
+    service.ask.assert_called_once_with("Which tools did Sample Atlas use?")
+
+
+@pytest.mark.parametrize("history", [
+    [], ["What is Project A and Project B?"], ["What is Project A?", "What is Project B?"],
+    ["What is gsk_examplecredential?"],
+])
+def test_follow_up_with_unclear_or_unsafe_context(chat_api, history):
+    client, service = chat_api
+    result = client.post("/chat", json={"question": "Which tools did that project use?", "history": history})
+    assert result.status_code == 200
+    assert "Which project" in result.json()["answer"]
+    service.ask.assert_not_called()
+
+
+def test_history_is_bounded_and_not_echoed(chat_api):
+    client, service = chat_api
+    result = client.post("/chat/stream", json={"question": "Example", "history": ["PRIVATE_SENTINEL"] * 5})
+    assert result.status_code == 422
+    assert "PRIVATE_SENTINEL" not in result.text
+    service.ask.assert_not_called()
+
+
+def test_stream_progress_then_validated_answer(chat_api):
+    client, service = chat_api
+    service.ask.return_value = Response(answer="Python.", status="answered")
+    result = client.post("/chat/stream", json={"question": "Example"})
+    assert result.status_code == 200
+    assert result.headers["content-type"].startswith("text/event-stream")
+    assert result.text.startswith("event: progress\n")
+    assert "\n\nevent: answer\n" in result.text
+    assert '"answer": "Python."' in result.text
+
+
+def test_stream_failure_is_sanitized(chat_api):
+    client, service = chat_api
+    service.ask.side_effect = RagError("PRIVATE_SENTINEL")
+    result = client.post("/chat/stream", json={"question": "Example"})
+    assert "event: error\ndata: {\"status\": 502}" in result.text
+    assert "event: answer" not in result.text
+    assert "PRIVATE_SENTINEL" not in result.text

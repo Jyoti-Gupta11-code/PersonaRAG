@@ -1,20 +1,23 @@
 """FastAPI entry point for the existing RAG pipeline."""
 
 import logging
+import asyncio
+import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from threading import Lock
+from threading import Event, Lock
 from typing import Annotated, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
 from app.schemas.rag_response import RagError, Response
+from app.services.follow_up import resolve
 from app.services.query_processor import normalize
 from app.services.rag_service import create_service
 
@@ -35,6 +38,10 @@ class ChatRequest(BaseModel):
         min_length=1,
         description="A nonblank question up to MAX_QUERY_CHARS characters.",
         examples=["What language does the sample project use?"],
+    )
+    history: list[Annotated[str, Field(min_length=1, max_length=2048)]] = Field(
+        default_factory=list, max_length=4,
+        description="Up to four recent user questions, oldest first.",
     )
 
 
@@ -102,6 +109,72 @@ def create_app(
         get_chat_service(request)
         return {"status": "ready"}
 
+    def validate_question(body: ChatRequest) -> None:
+        if settings is None:
+            raise HTTPException(status_code=503, detail=UNAVAILABLE)
+        try:
+            normalize(body.question, settings.max_query_chars)
+        except ValueError:
+            raise HTTPException(status_code=422, detail=INVALID_QUESTION) from None
+
+    def answer_question(body: ChatRequest, service: ChatService, cancelled: Event | None = None) -> Response:
+        assert settings is not None
+        question = resolve(
+            body.question, body.history, settings.max_query_chars,
+            settings.groq_api_key.get_secret_value(),
+        )
+        if question is None:
+            return Response(
+                answer="Which project or topic do you mean? Please name it in your question.",
+                status="insufficient_evidence",
+            )
+        try:
+            with chat_lock:
+                if cancelled is not None and cancelled.is_set():
+                    raise RagError(UNAVAILABLE)
+                return Response.model_validate(service.ask(question))
+        except RagError:
+            logger.warning("Chat request failed in the RAG pipeline.")
+            raise HTTPException(status_code=502, detail=RAG_FAILURE) from None
+        except Exception:
+            logger.error("Unexpected chat request failure.")
+            raise HTTPException(status_code=500, detail=INTERNAL_ERROR) from None
+
+    def sse(event: str, data: object) -> str:
+        return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+    @application.post("/chat/stream", response_class=StreamingResponse, responses={
+        200: {"content": {"text/event-stream": {}}},
+        422: {"model": APIError},
+        503: {"model": APIError},
+    })
+    async def chat_stream(
+        body: ChatRequest,
+        service: Annotated[ChatService, Depends(get_chat_service)],
+    ) -> StreamingResponse:
+        validate_question(body)
+
+        async def events():
+            cancelled = Event()
+            task = asyncio.create_task(run_in_threadpool(answer_question, body, service, cancelled))
+            try:
+                yield sse("progress", {"stage": "working"})
+                while not task.done():
+                    if not (await asyncio.wait({task}, timeout=5))[0]:
+                        yield ": keep-alive\n\n"
+                result = task.result()
+                yield sse("answer", result.model_dump(mode="json"))
+            except HTTPException as error:
+                yield sse("error", {"status": error.status_code})
+            finally:
+                cancelled.set()
+                task.cancel()
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        })
+
     @application.post(
         "/chat",
         response_model=Response,
@@ -131,23 +204,8 @@ def create_app(
         body: ChatRequest,
         service: Annotated[ChatService, Depends(get_chat_service)],
     ) -> Response:
-        # Validate with the same normalization and raw length limit used by RAG.
-        if settings is None:
-            raise HTTPException(status_code=503, detail=UNAVAILABLE)
-        try:
-            normalize(body.question, settings.max_query_chars)
-        except ValueError:
-            raise HTTPException(status_code=422, detail=INVALID_QUESTION) from None
-
-        try:
-            with chat_lock:
-                return Response.model_validate(service.ask(body.question))
-        except RagError:
-            logger.warning("Chat request failed in the RAG pipeline.")
-            raise HTTPException(status_code=502, detail=RAG_FAILURE) from None
-        except Exception:
-            logger.error("Unexpected chat request failure.")
-            raise HTTPException(status_code=500, detail=INTERNAL_ERROR) from None
+        validate_question(body)
+        return answer_question(body, service)
 
     return application
 
