@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from app.chat_limits import ChatLimits
 from app.config import Settings
 from app.schemas.rag_response import RagError, Response
 from app.services.follow_up import resolve
@@ -83,6 +84,11 @@ def create_app(
     application = FastAPI(title="Personal RAG Chatbot", lifespan=lifespan)
     # The shared encoder and provider are called serially within this process.
     chat_lock = Lock()
+    if settings is not None:
+        application.add_middleware(
+            ChatLimits, max_bytes=settings.chat_max_body_bytes,
+            max_requests=settings.chat_max_requests, read_seconds=settings.chat_body_timeout_seconds,
+        )
     if settings is not None and settings.cors_allowed_origins:
         application.add_middleware(
             CORSMiddleware,
@@ -128,17 +134,20 @@ def create_app(
                 answer="Which project or topic do you mean? Please name it in your question.",
                 status="insufficient_evidence",
             )
+        if not chat_lock.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="Chat is busy. Try again shortly.")
         try:
-            with chat_lock:
-                if cancelled is not None and cancelled.is_set():
-                    raise RagError(UNAVAILABLE)
-                return Response.model_validate(service.ask(question))
+            if cancelled is not None and cancelled.is_set():
+                raise RagError(UNAVAILABLE)
+            return Response.model_validate(service.ask(question))
         except RagError:
             logger.warning("Chat request failed in the RAG pipeline.")
             raise HTTPException(status_code=502, detail=RAG_FAILURE) from None
         except Exception:
             logger.error("Unexpected chat request failure.")
             raise HTTPException(status_code=500, detail=INTERNAL_ERROR) from None
+        finally:
+            chat_lock.release()
 
     def sse(event: str, data: object) -> str:
         return f"event: {event}\ndata: {json.dumps(data)}\n\n"

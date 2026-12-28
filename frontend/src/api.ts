@@ -34,6 +34,8 @@ const baseUrl = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').t
 function requestError(status: number) {
   const messages: Record<number, string> = {
     422: 'The API rejected this question. Try a shorter question.',
+    413: 'This chat request is too large. Try a shorter question or start a new chat.',
+    429: 'PersonaRAG is busy. Try again shortly.',
     502: 'PersonaRAG could not generate a verified reply. Try again.',
     503: 'The chat service is unavailable. Try again once it is ready.',
   }

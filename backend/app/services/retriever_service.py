@@ -87,7 +87,7 @@ class Retriever:
 
     def invoke_dense(self, query: str) -> list:
         """Standard LangChain Document-only interface for filtered dense search."""
-        if not self.ids or self.base.records().keys() != self.ids:
+        if not self.ids or self.base.record_ids() != self.ids:
             self.refresh()
         retriever = self.db.as_retriever(search_type="similarity", search_kwargs={
             "k": self.s.retrieval_top_k, "filter": {"evidence": True}})
@@ -110,7 +110,7 @@ class Retriever:
         if type(k) is not int or not 1 <= k <= s.retrieval_fetch_k or (
                 strategy == "rerank" and k > s.reranker_top_n):
             raise ValueError("Invalid candidate count")
-        if not self.ids or self.base.records().keys() != self.ids:
+        if not self.ids or self.base.record_ids() != self.ids:
             self.refresh()
         filters = validate_filters(filters)
         allowed = {key for key, meta in self.meta.items()

@@ -47,6 +47,10 @@ class VectorStore:
         data = self.db.get(include=["metadatas"])
         return dict(zip(data["ids"], data["metadatas"], strict=True))
 
+    def record_ids(self) -> set[str]:
+        """Read only IDs for snapshot freshness checks."""
+        return set(self.db.get(include=[])["ids"])
+
     def add(self, documents: list[Document], ids: list[str]) -> None:
         """Embed and upsert one batch."""
         self.db.add_documents(documents=documents, ids=ids)

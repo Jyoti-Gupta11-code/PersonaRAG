@@ -151,3 +151,16 @@ test('restores interrupted requests and cancels without saving a reply', async (
   await expect(page.getByRole('alert')).toContainText('cancelled')
   await expect(page.getByText(answer.answer)).toHaveCount(0)
 })
+
+test('excludes recognizable credentials and private refusals from saved history', async ({ page }) => {
+  await page.route('**/chat/stream', route => route.fulfill(stream({
+    ...answer, status: 'privacy_restricted', answer: 'This question is private.',
+  })))
+  await page.goto('/')
+  await page.getByRole('textbox').fill('Example password: synthetic-value')
+  await page.getByRole('textbox').press('Enter')
+  await expect(page.getByText('This question is private.')).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('personarag.chat.v1'))).toBeNull()
+  await page.reload()
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+})

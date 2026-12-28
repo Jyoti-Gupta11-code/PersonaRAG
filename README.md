@@ -25,7 +25,7 @@ Each turn is independent. FastAPI exposes the same RAG pipeline through POST /ch
 | 6 | FastAPI chat | Implemented |
 | 7 | React and Tailwind | Local chat interface implemented |
 | 8 | History and streaming | Local history, follow-ups and progress streaming |
-| 9 | Evaluation, security and optimization | Planned |
+| 9 | Evaluation, security and optimization | Offline baseline and chat limits implemented |
 | 10 | Deployment | Planned |
 
 ## Known limitations
@@ -175,6 +175,69 @@ Cross-origin browser requests are disabled by default. For a local React client,
 set `CORS_ALLOWED_ORIGINS=["http://127.0.0.1:5173"]` in the ignored backend .env.
 Keep the server bound to localhost for local development. CORS controls browser
 access and the API currently has no authentication.
+
+### Phase 9 offline evaluation and benchmarks
+
+From the project root in PowerShell, use an existing compatible index, cached
+models and private evaluation labels. The audit without live flags measures
+evidence and local behavior with zero provider calls. The timing benchmark
+uses a mock generator that returns a structured abstention, so its validation
+timings cover that response shape.
+
+```powershell
+Set-Location backend
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:ANONYMIZED_TELEMETRY = 'False'
+$env:OMP_NUM_THREADS = '2'
+.\.venv\Scripts\python.exe -B -m scripts.benchmark_retrieval --repeats 1
+.\.venv\Scripts\python.exe -B -m evaluation.evaluate_answers
+.\.venv\Scripts\python.exe -B -m scripts.benchmark_phase9 --repeats 3
+```
+
+Generated JSON under `backend/evaluation` is private and Git-ignored. The
+retrieval benchmark evaluates hit rate, precision, recall, complete evidence,
+MRR, MAP, nDCG and rejection across cutoffs and dataset splits. In the Phase 9
+run, all retrieval metrics matched before and after the ID-only freshness check.
+
+| Held set at 5 | Hit rate | Recall | MRR | nDCG |
+| --- | ---: | ---: | ---: | ---: |
+| Dense similarity | 0.912 | 0.868 | 0.740 | 0.751 |
+| BM25 | 0.971 | 0.917 | 0.829 | 0.833 |
+| Hybrid | 0.912 | 0.873 | 0.868 | 0.851 |
+
+The 84-case answer audit had full evidence for 50 of 60 labeled cases, including
+8 of 9 held cases. It found at least some evidence for 56 of 60. There were no
+audit errors or provider calls. This measures evidence coverage and local
+outcomes. Live answer correctness and provider latency remain unmeasured.
+
+The paired benchmark alternated old and new freshness checks on the same
+loaded retriever over 61 queries and three repeats. The optimization requests
+IDs only and still detects same-size replacements. Shared startup took
+17.04 seconds in one observation. Treat it as a single sample.
+
+| Stage | Samples per mode | Median ms, before → after | p95 ms, before → after |
+| --- | ---: | ---: | ---: |
+| Snapshot check | 183 | 3.362 → 1.882 | 4.859 → 2.723 |
+| Retrieval | 177 | 16.762 → 14.957 | 20.879 → 19.515 |
+| Mock generation | 162 | 0.010 → 0.010 | 0.018 → 0.018 |
+| Validation of mock draft | 162 | 0.028 → 0.028 | 0.047 → 0.043 |
+| Total local pipeline | 183 | 21.791 → 20.115 | 27.680 → 26.296 |
+
+Both chat routes default to a 65,536-byte body limit, four admitted requests
+per process, and a 10-second total body read deadline. Set
+`CHAT_MAX_BODY_BYTES`, `CHAT_MAX_REQUESTS`, or `CHAT_BODY_TIMEOUT_SECONDS` to
+adjust them. A separate per-process gate permits one RAG generation at a time.
+Oversized or slow request bodies receive 413 or 408. Busy requests receive
+429 before streaming starts, or a streaming error event carrying 429 if the
+stream has already started. The question and history field limits still apply.
+
+These limits apply per process. A public deployment still needs authentication,
+deployment-level rate limits, and resource monitoring. Browser storage keeps
+displayed history on the device, so avoid entering sensitive data on shared
+devices. Credential detection is heuristic. Clear history removes the saved
+conversation. Cancellation may leave an already-started provider call running
+until it returns.
 
 - GROQ_API_KEY is needed for the manual check and live generation. Create a [Groq key](https://console.groq.com/keys)
   and paste it after the equals sign in .env. Never put it in .env.example or Git.

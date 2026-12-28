@@ -27,6 +27,26 @@ const HISTORY_KEY = 'personarag.chat.v1'
 const INTERRUPTED = 'The request was interrupted. You can retry it.'
 const CREDENTIAL = /\b(?:gsk_|sk-|gh[pousr]_|github_pat_|AKIA)[\w-]+|\bBearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:password|api[ _-]?key|token)\s*[:=]\s*\S+/i
 
+function forStorage(turn: Turn): Turn {
+  const answer = turn.answer
+  return {
+    id: turn.id,
+    question: turn.question,
+    error: turn.error,
+    answer: answer && {
+      answer: answer.answer,
+      status: answer.status,
+      citations: answer.citations.map(({ citation_id, file_name, chunk_id, page_number, title, section }) => ({
+        citation_id, file_name, chunk_id, page_number,
+        title: typeof title === 'string' ? title : '',
+        section: typeof section === 'string' ? section : '',
+      })),
+      unsupported_parts: answer.unsupported_parts,
+      warnings: answer.warnings,
+    },
+  }
+}
+
 function restoreTurns(): Turn[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]')
@@ -38,10 +58,20 @@ function restoreTurns(): Turn[] {
       question: turn.question,
       answer: isAnswer(turn.answer) ? turn.answer : undefined,
       error: isAnswer(turn.answer) ? undefined : typeof turn.error === 'string' ? turn.error : INTERRUPTED,
-    }))
+    })).map(forStorage).filter(canSave)
   } catch {
     return []
   }
+}
+
+function canSave(turn: Turn) {
+  if (turn.answer?.status === 'privacy_restricted') return false
+  const fields = [
+    turn.question, turn.error, turn.answer?.answer,
+    ...(turn.answer?.warnings ?? []), ...(turn.answer?.unsupported_parts ?? []),
+    ...(turn.answer?.citations.flatMap(source => [source.file_name, source.title, source.section]) ?? []),
+  ]
+  return fields.every(value => !value || !CREDENTIAL.test(value.normalize('NFKC')))
 }
 
 function Reply({ answer }: { answer: Answer }) {
@@ -84,8 +114,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      const saved = turns.filter(turn => !CREDENTIAL.test(turn.question) &&
-        turn.answer?.status !== 'privacy_restricted')
+      const saved = turns.map(forStorage).filter(canSave)
       if (saved.length) localStorage.setItem(HISTORY_KEY, JSON.stringify(saved))
       else localStorage.removeItem(HISTORY_KEY)
     } catch {
@@ -110,7 +139,7 @@ export default function App() {
     setPending(true)
     if (retryId === undefined) setDraft('')
     const id = retryId ?? ++nextId.current
-    const history = turns.filter(item => item.id < id && !CREDENTIAL.test(item.question) && item.answer &&
+    const history = turns.filter(item => item.id < id && canSave(item) && item.answer &&
       (item.answer.status === 'answered' || item.answer.status === 'partially_answered') &&
       item.question.length <= 2048).slice(-4).map(item => item.question)
     const turn = { id, question: trimmed }
